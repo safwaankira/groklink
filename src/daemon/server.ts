@@ -6,12 +6,13 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { checkDownloadDir, download, findBot, listBots, read, safeFileName, stop, usage } from "../base/bot.ts";
 import type { CDP } from "../base/cdp.ts";
-import { BOX_PHASE } from "../base/page.ts";
+import { PAGE_BOT_PHASE, PAGE_SELECT_BOT } from "../base/page.ts";
 import { createBot, deleteBot, updateBot } from "../base/roster.ts";
-import { changeRoutine, listRoutines, type Routine, type RoutineChange, runRoutine } from "../base/routines.ts";
+import { changeRoutine, listRoutines, listRoutinesFromBot, type Routine, type RoutineChange, runRoutine } from "../base/routines.ts";
 import { BotAsleepError, type HealthResult, ProtocolError, type Response, type TransportMode } from "../shared/protocol.ts";
 import type { EventLog } from "./events.ts";
-import { JOB_STATUSES, type JobStatus, type Jobs, type UsageSummary } from "./jobs.ts";
+import { JOB_STATUSES, type JobStatus, type Jobs, redactForLog, type UsageSummary } from "./jobs.ts";
+import { PhaseWatch } from "./phase.ts";
 import { deepProbe, type ProbeResult, probeWarnings } from "./probe.ts";
 import type { SelfTestResult } from "./selftest.ts";
 import { type Log, statePaths } from "./state.ts";
@@ -21,8 +22,6 @@ export type Methods = Record<string, Handler>;
 
 /** What the methods need from the transport. Tests pass a fake. `wake` brings the Grok Bot window to the front. */
 export type Link = { mode: TransportMode; connected: boolean; appVersion: string | null; requireCdp(): CDP; wake?(): Promise<void> };
-
-const ASLEEP_PHASES = ["away", "asleep"];
 
 /**
  * Whether a call failed because the Bot's computer is asleep. Only the error's class decides: the base code throws
@@ -42,23 +41,33 @@ export type WakeOptions = {
   /** Bring the window to the front at most once per this long per Bot (60 s): it takes focus from the user. */
   cooldownMs?: number;
   now?: () => number;
+  /** Debug-level lines: each phase reading during the wait. */
+  debug?: Log;
 };
+
+/** A phase as it may go in the log: one of the app's short phase words, never anything longer. */
+const phaseWord = (phase: unknown) => (typeof phase === "string" && /^[a-z_-]{1,20}$/.test(phase) ? phase : "unknown");
 
 /**
  * One automatic wake for a call that failed because the Bot's computer was asleep: bring the Grok Bot window to the
- * front (as the user would), wait for the computer to leave "away"/"asleep", and retry the call once. Otherwise, or if
- * it's still asleep, the call fails with `bot_asleep`.
+ * front (as the user would), open the target Bot in it (as a click on it in the sidebar does), wait for that Bot's
+ * computer to read "settled", and retry the call once. The app keeps one phase, for the computer of the Bot open in
+ * the window, so the wait reads it only while the target Bot is the open one: another Bot being awake never counts.
+ * "woke" is logged only once the retried call works; otherwise the call fails with `bot_asleep`.
  */
 export class Waker {
   private last = new Map<string, number>();
-  private o: Required<WakeOptions>;
+  private o: Required<Omit<WakeOptions, "debug">>;
+  private debug: Log;
   private link: Link;
   private log: Log;
 
   constructor(link: Link, log: Log, opts: WakeOptions = {}) {
     this.link = link;
     this.log = log;
-    this.o = { waitMs: 15_000, pollMs: 500, cooldownMs: 60_000, now: Date.now, ...opts };
+    const { debug, ...rest } = opts;
+    this.debug = debug ?? (() => {});
+    this.o = { waitMs: 15_000, pollMs: 500, cooldownMs: 60_000, now: Date.now, ...rest };
   }
 
   /** Run `fn`; if it fails because `bot`'s computer is asleep, wake it once and retry once. */
@@ -68,14 +77,20 @@ export class Waker {
     } catch (e) {
       if (!isAsleep(e)) throw e;
       if (!(await this.wake(bot, method))) throw new BotAsleepError(bot.name);
+      let r: T;
       try {
-        return await fn();
+        r = await fn();
       } catch (again) {
-        throw isAsleep(again) ? new BotAsleepError(bot.name) : again;
+        if (!isAsleep(again)) throw again;
+        this.log(`wake failed for ${bot.name} (${method}): still asleep on the retry`);
+        throw new BotAsleepError(bot.name);
       }
+      this.log(`woke ${bot.name} for ${method}`);
+      return r;
     }
   }
 
+  /** True once the target Bot's own computer reads "settled"; the caller then retries. */
   private async wake(target: WakeTarget, method: string): Promise<boolean> {
     const bot = target.name;
     const key = target.id;
@@ -92,17 +107,15 @@ export class Waker {
     this.last.set(key, now);
     try {
       await this.link.wake();
+      const cdp = this.link.requireCdp();
+      if (!(await cdp.call<boolean>(PAGE_SELECT_BOT, target.id).catch(() => false))) {
+        this.log(`wake failed for ${bot} (${method}): couldn't open it in the Grok Bot window`);
+        return false;
+      }
       for (const deadline = Date.now() + this.o.waitMs; ; ) {
-        const phase = await this.link
-          .requireCdp()
-          .eval<unknown>(BOX_PHASE)
-          .catch(() => null);
-        const awake = typeof phase === "string" && !ASLEEP_PHASES.includes(phase);
-        // Settled is fully awake; any other non-sleeping phase is good enough once time is up.
-        if (phase === "settled" || (awake && Date.now() >= deadline)) {
-          this.log(`woke ${bot} for ${method}`);
-          return true;
-        }
+        const phase = await cdp.call<unknown>(PAGE_BOT_PHASE, target.id).catch(() => null);
+        this.debug(`wake ${bot} (${method}): phase ${phase === null ? "not open" : phaseWord(phase)}`);
+        if (phase === "settled") return true;
         if (Date.now() >= deadline) break;
         await new Promise((r) => setTimeout(r, this.o.pollMs));
       }
@@ -156,7 +169,7 @@ function only(p: Record<string, unknown>, allowed: string[]): void {
 const untrusted = <T extends { messages: object[] }>(r: T) => ({ ...r, messages: r.messages.map((m) => ({ ...m, untrusted: true })) });
 
 /** The routine a query names (id, exact name, or a unique name prefix), as the base matches it; null if not exactly one. */
-function findRoutine(list: Routine[], query: string): Routine | null {
+function findRoutine<R extends { id: string; name: string }>(list: R[], query: string): R | null {
   const q = query.trim().toLowerCase();
   const hits = list.filter((r) => r.id === query.trim() || r.name.toLowerCase() === q);
   if (hits.length === 1) return hits[0];
@@ -208,21 +221,57 @@ async function routines(cdp: CDP, p: Record<string, unknown>, policy: (text: str
   return changeRoutine(cdp, str("bot"), action as RoutineChange, str("routine"), timing);
 }
 
-type Health = HealthResult & {
-  selftest: SelfTestResult | null;
-  usage: UsageSummary | null;
-  /** x_write's mode ("block" | "approve" | "allow"); tx, wallet and claim on or off; `usage` is the warn and pause percents. */
-  policy: Record<string, boolean | string | { warn: number; pause: number }> | null;
-  warnings: string[];
-  probe?: ProbeResult;
-};
+/**
+ * Routine list or run for a Bot whose computer is asleep: ask the Bot. A run lists the routines through the Bot first,
+ * so the safety policy can read the stored prompt (when the Bot gives it), and is refused like a task when usage is out
+ * or paused.
+ */
+async function routinesFromBot(
+  cdp: CDP,
+  p: Record<string, unknown>,
+  bot: { id: string; name: string },
+  policy: (text: string) => void,
+  usageGuard: () => Promise<void>,
+): Promise<object> {
+  const { str, optNum } = reader(p);
+  const seconds = optNum("timeout_seconds");
+  const timing = { timeoutMs: (seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? seconds : 300) * 1000 };
+  if (str("action") === "list") return listRoutinesFromBot(cdp, bot.id, timing);
+  const query = str("routine");
+  policy(query);
+  await usageGuard();
+  const { routines: list } = await listRoutinesFromBot(cdp, bot.id, timing);
+  const r = findRoutine(list, query);
+  if (!r) throw new ProtocolError("not_found", `${bot.name} listed no single routine matching that name or id (${list.length} listed).`);
+  policy(`${r.name}\n${r.prompt ?? ""}`);
+  return { ...(await changeRoutine(cdp, bot.id, "run", r.id, timing)), source: "bot" };
+}
+
+type Health = HealthResult &
+  ReturnType<PhaseWatch["snapshot"]> & {
+    selftest: SelfTestResult | null;
+    usage: UsageSummary | null;
+    /** x_write's mode ("block" | "approve" | "allow"); tx, wallet and claim on or off; `usage` is the warn and pause percents. */
+    policy: Record<string, boolean | string | { warn: number; pause: number }> | null;
+    warnings: string[];
+    probe?: ProbeResult;
+  };
 
 /** What the methods need from the self-test. */
 export type SelfTestState = { result: SelfTestResult | null; failure(): string | null };
 
 export function daemonMethods(
   link: Link,
-  opts: { jobs?: Jobs; events?: EventLog; selftest?: SelfTestState; startedAt?: number; log?: Log; wake?: WakeOptions } = {},
+  opts: {
+    jobs?: Jobs;
+    events?: EventLog;
+    selftest?: SelfTestState;
+    startedAt?: number;
+    log?: Log;
+    wake?: WakeOptions;
+    /** Whether the open Bot's computer is asleep, kept current by the daemon. */
+    phase?: PhaseWatch;
+  } = {},
 ): Methods {
   const startedAt = opts.startedAt ?? Date.now();
   const cdp = () => link.requireCdp();
@@ -230,6 +279,24 @@ export function daemonMethods(
   const need = <T>(v: T | undefined): T => {
     if (!v) throw new ProtocolError("internal", "Jobs aren't set up in this daemon.");
     return v;
+  };
+  const log = opts.log ?? (() => {});
+  const policy = (text: string) => opts.jobs?.checkPolicy(text);
+  const usageGuard = async () => opts.jobs?.checkUsage();
+  const storeRoutines = (p: Record<string, unknown>) => routines(cdp(), p, policy, usageGuard);
+  /**
+   * Routine list or run: the app's store first, with the one wake-and-retry. If the Bot's computer is still asleep,
+   * ask the Bot itself (one short Bot turn), which works while it sleeps.
+   */
+  const listOrRun = async (p: Record<string, unknown>, action: string): Promise<object> => {
+    const bot = await findBot(cdp(), p.bot as string);
+    try {
+      return { ...((await waker.attempt("routines", bot, () => storeRoutines(p))) as object), source: "store" };
+    } catch (e) {
+      if (!isAsleep(e)) throw e;
+    }
+    log(`routines ${action} for ${bot.name}: computer asleep, asking the Bot`);
+    return routinesFromBot(cdp(), p, bot, policy, usageGuard);
   };
   return {
     // Plain health answers from what the daemon already knows; `deep` also makes a real round trip through Grok Bot.
@@ -240,6 +307,7 @@ export function daemonMethods(
         connected: link.connected,
         appVersion: link.appVersion,
         uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+        ...(opts.phase ?? new PhaseWatch()).snapshot(),
         selftest: opts.selftest?.result ?? null,
         usage: opts.jobs?.usageSnapshot() ?? null,
         policy: opts.jobs ? { ...opts.jobs.policyState().rules, usage: opts.jobs.usageLimits() } : null,
@@ -252,11 +320,13 @@ export function daemonMethods(
       if (!reader(p).optBool("deep")) return plain();
       // The probe reads usage itself; refresh the daemon's reading too, so the warn line is as fresh as the check.
       const refreshed = opts.jobs?.usageSummary().catch(() => null);
-      return deepProbe(cdp, { usage: opts.jobs?.usageLimits() }).then(async (probe) => {
-        await refreshed;
-        const h = plain();
-        return { ...h, probe, warnings: [...h.warnings, ...probeWarnings(probe)] };
-      });
+      return deepProbe(cdp, { usage: opts.jobs?.usageLimits(), onPhase: (phase, bot) => opts.phase?.note(phase, bot) }).then(
+        async (probe) => {
+          await refreshed;
+          const h = plain();
+          return { ...h, probe, warnings: [...h.warnings, ...probeWarnings(probe)] };
+        },
+      );
     },
     // A Bot's preview and description can carry text the Bot wrote.
     bots: async () => (await listBots(cdp())).map((b) => ({ ...b, untrusted: true })),
@@ -318,17 +388,26 @@ export function daemonMethods(
     usage: () => usage(cdp()),
     // Routine names, prompts, the Bot's reply and its error text all come from the Bot's side.
     routines: async (p) => {
-      const go = () =>
-        routines(
-          cdp(),
-          p,
-          (text) => opts.jobs?.checkPolicy(text),
-          async () => opts.jobs?.checkUsage(),
-        );
-      // list and run only read the app's store, so an asleep failure there gets the one wake-and-retry. The others
-      // send the Bot a message, so they're never retried; an asleep failure from them is already bot_asleep.
-      const retry = ["list", "run"].includes(String(p.action)) && typeof p.bot === "string" && p.bot.trim() !== "";
-      const result = retry ? await waker.attempt("routines", await findBot(cdp(), p.bot as string), go) : await go();
+      const action = String(p.action);
+      // list with no Bot: every Bot, one at a time, each as below.
+      if (action === "list" && (p.bot === undefined || p.bot === null)) {
+        const bots: unknown[] = [];
+        for (const b of await listBots(cdp())) {
+          try {
+            bots.push({ bot: b.name, ...(await listOrRun({ ...p, bot: b.id }, "list")) });
+          } catch (e) {
+            const code = e instanceof ProtocolError ? e.code : "internal";
+            bots.push({ bot: b.name, error: { code, message: String((e as Error)?.message ?? e) } });
+          }
+        }
+        return { bots, untrusted: true };
+      }
+      // list and run read the app's store first; the others send the Bot a message, so they're never retried, and
+      // an asleep failure from them is already bot_asleep.
+      const result =
+        ["list", "run"].includes(action) && typeof p.bot === "string" && p.bot.trim() !== ""
+          ? await listOrRun(p, action)
+          : await storeRoutines(p);
       return { ...(result as object), untrusted: true };
     },
     createBot: (p) => {
@@ -358,14 +437,16 @@ export function logLine(message: string): string {
 }
 
 /**
- * The daemon.log line for a failed call. Grok Link's own errors (ProtocolError) have fixed wording that names only
- * Bots, files and rules, so their first line is logged. Any other error comes from the app or the Bot's side (a routine
- * name, the app's error text), so only its code is logged, never its message.
+ * The daemon.log line for a failed call: `<method> failed (<code>[, rule <rule>]): <first line of the message>`. Errors
+ * that aren't Grok Link's own (code internal) can carry the app's text, so the token and paths in blocked folders are
+ * taken out of every line first.
  */
-export function failureLine(method: string, e: unknown): string {
-  if (!(e instanceof ProtocolError)) return `${method} failed (internal)`;
-  const rule = (e as { rule?: unknown }).rule;
-  return `${method} failed (${e.code}${typeof rule === "string" ? `, rule ${rule}` : ""}): ${logLine(e.message)}`;
+export function failureLine(method: string, e: unknown, where = { home: homedir(), stateHome: statePaths().home }): string {
+  const message = String((e as Error)?.message ?? e);
+  const code = e instanceof ProtocolError ? e.code : "internal";
+  const rule = e instanceof ProtocolError ? (e as { rule?: unknown }).rule : undefined;
+  const first = redactForLog(logLine(message), where);
+  return `${method} failed (${code}${typeof rule === "string" ? `, rule ${rule}` : ""})${first ? `: ${first}` : ""}`;
 }
 
 function tokenMatches(given: unknown, key: Buffer): boolean {

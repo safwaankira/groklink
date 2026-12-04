@@ -36,6 +36,32 @@ export const ACCOUNT_SLOT = `(${contextValue(`typeof v.accountSlot === "string"`
  */
 export const BOX_PHASE = `((${contextValue(`v.boxHostPhase && v.boxHostPhase.snapshots && typeof v.boxHostPhase.snapshots.get === "function"`)} || {}).boxHostPhase || { snapshots: { get: () => null } }).snapshots.get()`;
 
+/** Page-side `(id)`: the sidebar item for Bot `id` (matched by attribute value, so no id is ever parsed as a selector). */
+const AGENT_ITEM = `(id) => [...document.querySelectorAll("[data-agent-id]")].find((el) => el.getAttribute("data-agent-id") === id) || null`;
+
+/** Page-side `(el)`: whether a sidebar item is the Bot open in the window (Grok Bot 1.6 marks it aria-current="page"). */
+const IS_OPEN = `(el) => !!el && (el.getAttribute("aria-current") === "page" || el.getAttribute("data-active") === "true")`;
+
+/** Page-side `(id)`: open Bot `id` in the window, as a click on it in the sidebar does. False if it isn't in the sidebar. */
+export const PAGE_SELECT_BOT = `(id) => {
+  const el = (${AGENT_ITEM})(id);
+  if (!el) return false;
+  el.click();
+  return true;
+}`;
+
+/**
+ * Page-side `(id)`: the phase of Bot `id`'s computer, or null while another Bot is open. The app keeps one phase, for
+ * the computer of the Bot open in the window, so it only counts as this Bot's phase once this Bot is the open one.
+ */
+export const PAGE_BOT_PHASE = `(id) => (${IS_OPEN})((${AGENT_ITEM})(id)) ? ${BOX_PHASE} : null`;
+
+/** Page-side `()`: the id of the Bot open in the window (null if none is) and the phase of its computer. */
+export const PAGE_OPEN_BOT = `() => {
+  const el = [...document.querySelectorAll("[data-agent-id]")].find(${IS_OPEN});
+  return { agentId: el ? el.getAttribute("data-agent-id") : null, phase: ${BOX_PHASE} };
+}`;
+
 /** Turns an app failure (which carries a code) or any thrown value into a readable message. Page-side. */
 export const PAGE_ERROR = `(e) => {
   const f = e && e.failure;

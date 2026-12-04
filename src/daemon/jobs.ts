@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { findBot, type Message, read, send, type Usage, usage, type WaitResult, wait } from "../base/bot.ts";
+import { findBot, listBots, type Message, read, send, type Usage, usage, type WaitResult, wait } from "../base/bot.ts";
 import type { CDP } from "../base/cdp.ts";
 import { BOX_PHASE } from "../base/page.ts";
 import {
@@ -52,6 +52,12 @@ export type Job = {
   attempts: number;
   /** Things the caller should know that don't change the status, e.g. the Bot's computer fell asleep. Missing in older job files. */
   warnings?: string[];
+  /**
+   * Live signs of life while the job is working, refreshed on each phase check without touching updatedAt (which
+   * drives the stale timer). botRunning: the app shows the Bot working on a turn ("Getting it done"); computer: the
+   * Bot computer's phase. Missing in older job files and until the first check.
+   */
+  activity?: { checkedAt: string; botRunning: boolean | null; computer: string | null };
   /** Set once the user approved posting to X for this job (x_write approve mode). */
   approvedAt?: string;
   /** Kept so a queued job can be sent after a daemon restart. */
@@ -71,6 +77,8 @@ export type BotLayer = {
   recent?(botId: string, limit: number): Promise<Message[]>;
   /** The Bot computer's phase ("settled", "away", "asleep", ...), or null. Without it, no sleep warnings. */
   phase?(): Promise<string | null>;
+  /** Whether the app shows this Bot working on a turn, or null if unknown. Without it, activity.botRunning is null. */
+  running?(botId: string): Promise<boolean | null>;
   /** The weekly usage limit. Without it, tasks are never refused for usage. */
   usage?(): Promise<Usage>;
 };
@@ -83,6 +91,7 @@ export function baseLayer(link: { requireCdp(): CDP }): BotLayer {
     read: async (botId, since) => (await read(link.requireCdp(), botId, { since })).messages,
     recent: async (botId, limit) => (await read(link.requireCdp(), botId, { limit })).messages,
     phase: () => link.requireCdp().eval<string | null>(BOX_PHASE),
+    running: async (botId) => (await listBots(link.requireCdp())).find((b) => b.id === botId)?.running ?? null,
     usage: () => usage(link.requireCdp()),
   };
 }
@@ -143,8 +152,12 @@ export const usageWarning = (percentUsed: number, warn: number) => `Grok usage i
 
 export type UsageSummary = { percentUsed: number; resetsAt: string | null; out: boolean };
 
+/**
+ * Not a stall: Grok Bot parks only the Bot's computer; its chat turns keep running in the cloud. Steps that need the
+ * computer (its browser, files, code) wait until the window is in front again. Removed again once the computer wakes.
+ */
 export const SLEEP_WARNING =
-  "Bot's computer is asleep: the Grok Bot window has been in the background for 10+ minutes. Bring it to the front to wake it.";
+  "The Bot's computer is parked (Grok Bot window in the background 10+ minutes). The Bot keeps working in the cloud (see activity.botRunning); only steps that need its computer (browser, files, code) wait until the window is in front. Not a stall.";
 
 const now = () => new Date().toISOString();
 
@@ -279,6 +292,23 @@ export function checkAttachment(file: string, opts: { home: string; stateHome: s
     throw blocked("attach_roots", `can't be checked: ${basename(rootsFile)} must be an array of absolute folder paths`);
   if (!roots.some((r) => under(real, realOr(r as string))))
     throw blocked("attach_roots", `is outside the folders listed in ${basename(rootsFile)}`);
+}
+
+const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * `text` with anything that mustn't reach daemon.log taken out: a 64-hex-character run (the shape of the socket
+ * token) and any path in a folder or file attachments are refused from (see `checkAttachment`), as given or as `~/…`.
+ */
+export function redactForLog(text: string, opts: { home: string; stateHome: string }): string {
+  let out = text.replace(/\b[0-9a-fA-F]{64}\b/g, "[token]");
+  const blocked = [...SENSITIVE_DIRS, ...SENSITIVE_HOME_FILES]
+    .flatMap((d) => [join(opts.home, d), `~/${d}`])
+    .concat(opts.stateHome)
+    // Longest first, so a folder inside another is matched whole.
+    .sort((a, b) => b.length - a.length);
+  for (const d of blocked) out = out.replace(new RegExp(`${escapeRe(d)}(?=$|[/\\s'"\`,:;)\\]])[^\\s'"\`]*`, "gi"), "[blocked path]");
+  return out;
 }
 
 /** Attached files whose text the policy also reads. */
@@ -1033,28 +1063,43 @@ export class Jobs {
     return timer;
   }
 
-  /** While the job is working, warn once the Bot's computer falls asleep (the status doesn't change). */
+  /**
+   * While the job is working: record signs of life (activity) and warn while the Bot's computer is parked. The
+   * warning is added when it parks and removed when it wakes, so it never outlives the cause.
+   */
   private watchPhase(job: Job): NodeJS.Timeout {
     let last: string | null = null;
     const timer = setInterval(async () => {
-      if (job.status !== "working" || !this.o.layer.phase) return;
-      let phase: string | null;
+      if (job.status !== "working" || (!this.o.layer.phase && !this.o.layer.running)) return;
+      let phase: string | null = null;
+      let botRunning: boolean | null = null;
       try {
-        phase = await this.o.layer.phase();
+        if (this.o.layer.phase) phase = await this.o.layer.phase();
       } catch {
-        return;
+        phase = null;
       }
+      try {
+        if (this.o.layer.running) botRunning = await this.o.layer.running(job.botId);
+      } catch {
+        botRunning = null;
+      }
+      if (job.status !== "working") return;
+      job.activity = { checkedAt: now(), botRunning, computer: phase };
       const asleep = phase !== null && ASLEEP.includes(phase);
-      if (asleep && !(last !== null && ASLEEP.includes(last))) {
+      const wasAsleep = last !== null && ASLEEP.includes(last);
+      job.warnings ??= [];
+      if (asleep && !wasAsleep) {
         this.event(job, "warning", SLEEP_WARNING);
-        job.warnings ??= [];
-        if (!job.warnings.includes(SLEEP_WARNING)) {
-          job.warnings.push(SLEEP_WARNING);
-          this.update(job);
-        }
+        if (!job.warnings.includes(SLEEP_WARNING)) job.warnings.push(SLEEP_WARNING);
         this.o.log(`job ${job.jobId}: Bot computer is ${phase}`);
+      } else if (!asleep && phase !== null && job.warnings.includes(SLEEP_WARNING)) {
+        job.warnings = job.warnings.filter((w) => w !== SLEEP_WARNING);
+        this.event(job, "warning", "The Bot's computer is awake again.");
+        this.o.log(`job ${job.jobId}: Bot computer is ${phase} again`);
       }
-      last = phase;
+      if (phase !== null) last = phase;
+      // Saved without bumping updatedAt: that field is the stale timer's clock and means "the job changed".
+      this.save(job);
     }, this.o.phaseEveryMs);
     this.watches.add(timer);
     return timer;
@@ -1148,10 +1193,13 @@ export class Jobs {
   }
 
   private finish(job: Job, status: JobStatus, error: JobError | null = null): void {
+    // A parked computer only matters while the job is working.
+    if (job.warnings?.includes(SLEEP_WARNING)) job.warnings = job.warnings.filter((w) => w !== SLEEP_WARNING);
     job.status = status;
     job.error = error;
     this.update(job);
-    this.event(job, EVENT_OF[status]);
+    // A failed event says why, so groklink_events shows it without opening the job.
+    this.event(job, EVENT_OF[status], status === "failed" && error ? `${error.code}: ${error.message}` : undefined);
   }
 
   private event(job: Job, type: EventType, text?: string): void {

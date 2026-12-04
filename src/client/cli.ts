@@ -120,13 +120,14 @@ function request(cmd: string, args: string[]): [Method, Record<string, unknown>]
 
 // ---- doctor ----
 
-type Check = { name: string; ok: boolean; warn?: boolean; ms?: number; detail: string };
+type Check = { name: string; ok: boolean; warn?: boolean; asleep?: boolean; ms?: number; detail: string };
 const SEND_BRIEF = "Reply with only the word: pong";
 const SEND_WAIT_MS = 120_000;
 /** Longest single `job` wait while polling, so a reply is noticed quickly. */
 const SEND_POLL_S = 15;
 
-const line = (c: Check) => `${c.ok ? (c.warn ? "!" : "✓") : "✗"} ${c.name.padEnd(10)} ${c.detail}`;
+/** ✓ passed, ! passed with a warning, z the open Bot's computer is asleep (not a fault), ✗ failed. */
+const line = (c: Check) => `${c.ok ? (c.warn ? "!" : c.asleep ? "z" : "✓") : "✗"} ${c.name.padEnd(10)} ${c.detail}`;
 
 /**
  * `--send <bot>`: one real task, passed as soon as a Bot reply in the job contains "pong", whatever the job's status

@@ -32,6 +32,7 @@ export const ERROR_CODES = [
   "dir_blocked",
   "bot_asleep",
   "no_files",
+  "bad_reply",
   "internal",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];

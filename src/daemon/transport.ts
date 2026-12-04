@@ -256,7 +256,15 @@ export type TransportOptions = {
   /** Replaces launching the app and opening CDP. Tests pass a fake. */
   open?: () => Promise<CDP>;
   readyPollMs?: number;
+  /** Replace quitting a running copy and spawning the app. Tests pass fakes. */
+  quit?: () => Promise<void>;
+  spawn?: (binary: string, args: string[], stdio: StdioOptions) => ChildProcess;
+  /** See QUICK_EXIT_MS. */
+  quickExitMs?: number;
 };
+
+/** An app that exits on its own sooner than this after launch isn't relaunched straight away (no tight loop). */
+const QUICK_EXIT_MS = 10_000;
 
 export class Transport {
   readonly mode: TransportMode;
@@ -269,6 +277,8 @@ export class Transport {
   private timer: NodeJS.Timeout | null = null;
   private connecting = false;
   private stopped = false;
+  /** The app exited by itself (the user quit it, or it crashed): the next launch skips quitting it first. */
+  private exitedOnItsOwn = false;
 
   constructor(mode: TransportMode, log: Log, opts: TransportOptions = {}) {
     this.mode = mode;
@@ -352,23 +362,40 @@ export class Transport {
     }, RETRY_MS);
   }
 
-  private lost(cdp: CDP | null, reason: string): void {
+  /** `now`: reconnect at once rather than after the usual 5 s. */
+  private lost(cdp: CDP | null, reason: string, now = false): void {
     if (this.stopped || (cdp && this.cdp !== cdp)) return;
     if (this.cdp) this.log(`disconnected: ${reason}`);
     this.cdp = null;
-    this.retry();
+    if (!now || this.connecting) {
+      this.retry();
+      return;
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    void this.connect();
   }
 
   private appAlive(): boolean {
     return this.child !== null && this.child.exitCode === null && this.child.signalCode === null;
   }
 
-  /** Quit any running copy and spawn the binary directly, so its exit (including the user quitting it) is seen. */
+  /**
+   * Quit any running copy and spawn the binary directly, so its exit (including the user quitting it) is seen. After
+   * the app exited on its own there's nothing to quit (a copy still closing down would only fail the quit), so that step
+   * is skipped.
+   */
   private async launch(args: string[], stdio: StdioOptions): Promise<ChildProcess> {
     const app = appPath();
-    await quitApp();
+    if (this.exitedOnItsOwn) {
+      this.exitedOnItsOwn = false;
+      this.log("relaunching Grok Bot without quitting it first (it exited on its own)");
+    } else await (this.opts.quit ?? quitApp)();
     this.appVersion = await readAppVersion(app);
-    const child = spawn(binaryOf(app), args, { stdio });
+    const child = this.opts.spawn ? this.opts.spawn(binaryOf(app), args, stdio) : spawn(binaryOf(app), args, { stdio });
+    const launchedAt = Date.now();
     child.on("error", (e) => {
       this.log(`app spawn error: ${e.message}`);
       if (this.child === child) this.child = null;
@@ -378,7 +405,10 @@ export class Transport {
       this.child = null;
       if (this.stopped) return;
       this.log(`app exited (code ${code}, signal ${signal})`);
-      this.lost(null, "app exited");
+      // Relaunch straight away, unless it exited right after launch: then the usual quit and 5 s wait.
+      const settled = Date.now() - launchedAt >= (this.opts.quickExitMs ?? QUICK_EXIT_MS);
+      this.exitedOnItsOwn = settled;
+      this.lost(null, "app exited", settled);
     });
     this.child = child;
     this.log(`launched Grok Bot (${this.mode})`);

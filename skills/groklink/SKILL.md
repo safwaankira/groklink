@@ -15,7 +15,7 @@ Grok Link connects you to the user's Grok Bots (the Grok Bot desktop app on thei
   - `usage.out` is true, or the `usage` check's detail starts with "Grok usage used up": usage is used up. Tell them when it resets, and don't retry.
   - a warning says "Grok usage is at N% (warn at W%)": pass it on; tasks still run.
   - the `usage` check fails with any other detail: usage couldn't be read (not "used up"). Tell them, and ask before sending.
-- Pass any `warnings` lines on to the user. An `awake` warning means the Bot's computer is asleep. Tasks still run, but a file-based task can wait until the user brings the Grok Bot window to the front.
+- Pass any `warnings` lines on to the user. `asleep: true` in health means the open Bot's computer is asleep (`asleepBot` names it). Tasks still run, and `worksWhileAsleep` lists what else does, but a file-based task can wait until the user brings the Grok Bot window to the front.
 
 ## 2. Give a task
 - Call `groklink_bots` to get the exact Bot name, unless the user named one.

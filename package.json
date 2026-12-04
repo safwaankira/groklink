@@ -1,6 +1,6 @@
 {
   "name": "groklink",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Secure always-on bridge between MCP clients (Claude, Cursor, Codex) and the Grok Bot desktop app. Unofficial.",
   "keywords": [
     "grok",
@@ -41,7 +41,8 @@
   },
   "scripts": {
     "build": "bun build src/client/cli.ts --target=node --outfile=dist/groklink.js && bun build src/daemon/main.ts --target=node --outfile=dist/groklinkd.js && chmod +x dist/*.js",
-    "check": "tsc --noEmit && biome check ."
+    "check": "tsc --noEmit && biome check .",
+    "test": "node --test \"test/**/*.test.ts\""
   },
   "license": "MIT",
   "devDependencies": {

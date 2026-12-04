@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CDP } from "../src/base/cdp.ts";
+import { PhaseWatch, WORKS_WHILE_ASLEEP } from "../src/daemon/phase.ts";
 import { accountState, deepProbe, probeWarnings } from "../src/daemon/probe.ts";
 import { daemonMethods, type Link } from "../src/daemon/server.ts";
 
@@ -35,7 +36,7 @@ function fakeCdp(p: Page = {}): CDP {
     if (code.includes("getCursorAuthStatus")) return p.auth === undefined ? "logged-in" : p.auth;
     if (code.includes("getCursorUsageSummary"))
       return p.usage === undefined ? { sandUsagePercent: 42, sandUsageResetTimestampMs: Date.UTC(2026, 10, 19, 8) } : p.usage;
-    if (code.includes("boxHostPhase")) return p.phase === undefined ? "settled" : p.phase;
+    if (code.includes("boxHostPhase")) return { agentId: "b1", phase: p.phase === undefined ? "settled" : p.phase };
     if (args.length === 3) {
       if (p.readFails) throw new Error("transcript store not found");
       return [{ key: "k1", role: "assistant", kind: "text", text: SECRET_TEXT, links: [], at: null }];
@@ -129,11 +130,59 @@ test("probe usage: used up is a failure in plain English with the reset time; un
   assert.match(probeWarnings(none).join("\n"), /Couldn't read Grok usage/);
 });
 
-test("probe awake: away is a warning, not a failure", async () => {
-  const r = await deepProbe(() => fakeCdp({ phase: "away" }));
+test("probe awake: asleep names the Bot and what still works; it isn't a warning or a failure (0.1.8)", async () => {
+  const seen: unknown[] = [];
+  const r = await deepProbe(() => fakeCdp({ phase: "away" }), { onPhase: (phase, bot) => seen.push([phase, bot]) });
   assert.equal(r.ok, true);
-  assert.deepEqual([byName(r).awake.ok, byName(r).awake.warn], [true, true]);
-  assert.match(probeWarnings(r)[0], /asleep|away/);
+  const awake = byName(r).awake;
+  assert.deepEqual([awake.ok, awake.warn, awake.asleep], [true, undefined, true]);
+  assert.match(awake.detail, /^Alpha's computer is asleep \(away\)\. Tasks and routine changes still work/);
+  assert.ok(!awake.detail.includes("Bot's computer"));
+  assert.deepEqual(probeWarnings(r), []);
+  assert.deepEqual(seen, [["away", "Alpha"]]);
+  const settled = byName(await deepProbe(() => fakeCdp()));
+  assert.deepEqual([settled.awake.ok, settled.awake.asleep, settled.awake.detail], [true, undefined, "Alpha: settled"]);
+});
+
+test("PhaseWatch: asleepSince is when it changed to asleep, kept while asleep, cleared on waking", () => {
+  const w = new PhaseWatch();
+  assert.deepEqual(w.snapshot().asleep, null);
+  w.note("settled", "Alpha", new Date("2026-12-01T10:00:00Z"));
+  assert.deepEqual([w.asleep, w.asleepSince], [false, null]);
+  w.note("away", "Alpha", new Date("2026-12-01T10:10:00Z"));
+  w.note("away", "Alpha", new Date("2026-12-01T10:20:00Z"));
+  assert.deepEqual(w.snapshot(), {
+    asleep: true,
+    asleepSince: "2026-12-01T10:10:00.000Z",
+    asleepBot: "Alpha",
+    worksWhileAsleep: WORKS_WHILE_ASLEEP,
+  });
+  w.note(null, null);
+  assert.equal(w.asleep, true, "an unreadable phase changes nothing");
+  w.note("settled", "Alpha");
+  assert.deepEqual([w.asleep, w.asleepSince, w.snapshot().asleepBot], [false, null, null]);
+});
+
+test("health: asleep, asleepSince and worksWhileAsleep; deep health keeps them current", async () => {
+  const phase = new PhaseWatch();
+  const m = daemonMethods(link(fakeCdp({ phase: "asleep" })), { phase });
+  const before = (await m.health({})) as Record<string, unknown>;
+  assert.deepEqual([before.asleep, before.asleepSince], [null, null]);
+  for (const job of [
+    "task",
+    "routines add",
+    "routines remove",
+    "routines enable",
+    "routines disable",
+    "routines list (asks the Bot)",
+    "routines run (asks the Bot)",
+  ])
+    assert.ok((before.worksWhileAsleep as string[]).includes(job), job);
+  await m.health({ deep: true });
+  const after = (await m.health({})) as Record<string, unknown>;
+  assert.equal(after.asleep, true);
+  assert.equal(after.asleepBot, "Alpha");
+  assert.ok(typeof after.asleepSince === "string" && !Number.isNaN(Date.parse(after.asleepSince as string)));
 });
 
 test("probe: each check is capped (a hung check fails with a timeout, the rest still run)", async () => {

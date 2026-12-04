@@ -2,14 +2,17 @@
 // the Bot computer's phase). Sends nothing, and returns no message text, names of people or account details.
 import { listBots, read, usage } from "../base/bot.ts";
 import type { CDP } from "../base/cdp.ts";
-import { BOX_PHASE, store } from "../base/page.ts";
+import { store } from "../base/page.ts";
 import { usageOut } from "./jobs.ts";
+import { readOpenBot } from "./phase.ts";
 
 export type ProbeCheck = {
   name: "app" | "account" | "roster" | "transcript" | "usage" | "awake";
   ok: boolean;
-  /** Passed, but worth telling the user about (e.g. the Bot's computer is asleep). */
+  /** Passed, but worth telling the user about (e.g. usage at the warn percent). */
   warn?: true;
+  /** awake only: the open Bot's computer is asleep. Not a failure: tasks and routine changes still work. */
+  asleep?: true;
   ms: number;
   detail: string;
 };
@@ -67,7 +70,12 @@ function readableTime(when: string | null): string {
  */
 export async function deepProbe(
   cdp: () => CDP,
-  opts: { timeoutMs?: number; usage?: { warn: number; pause: number } } = {},
+  opts: {
+    timeoutMs?: number;
+    usage?: { warn: number; pause: number };
+    /** Told the phase the awake check read, and the open Bot's name. */
+    onPhase?: (phase: unknown, bot: string | null) => void;
+  } = {},
 ): Promise<ProbeResult> {
   const cap = opts.timeoutMs ?? CHECK_MS;
   const checks: ProbeCheck[] = [];
@@ -79,7 +87,14 @@ export async function deepProbe(
     } catch (e) {
       r = { ok: false, detail: message(e) };
     }
-    checks.push({ name, ok: r.ok, ...(r.warn ? { warn: true as const } : {}), ms: Date.now() - started, detail: r.detail });
+    checks.push({
+      name,
+      ok: r.ok,
+      ...(r.warn ? { warn: true as const } : {}),
+      ...(r.asleep ? { asleep: true as const } : {}),
+      ms: Date.now() - started,
+      detail: r.detail,
+    });
     return r.ok;
   };
   const skip = (name: ProbeCheck["name"], why: string) => checks.push({ name, ok: false, ms: 0, detail: `skipped: ${why}` });
@@ -105,6 +120,7 @@ export async function deepProbe(
   });
 
   let firstBot: string | null = null;
+  let names = new Map<string, string>();
   const rosterOk = await run("roster", async () => {
     // listBots throws when the roster is empty; report that as a plain "no Bots".
     const bots = await listBots(c).catch((e: unknown) => {
@@ -112,6 +128,7 @@ export async function deepProbe(
       throw e;
     });
     firstBot = bots[0]?.id ?? null;
+    names = new Map(bots.map((b) => [b.id, b.name]));
     return bots.length ? { ok: true, detail: `${bots.length} Bot${bots.length === 1 ? "" : "s"}` } : { ok: false, detail: "no Bots" };
   });
 
@@ -136,10 +153,19 @@ export async function deepProbe(
   });
 
   await run("awake", async () => {
-    const phase = await c.eval<unknown>(BOX_PHASE);
-    if (phase === "away" || phase === "asleep")
-      return { ok: true, warn: true, detail: `Bot's computer is ${phase}: bring the Grok Bot window to the front to wake it` };
-    return { ok: true, detail: typeof phase === "string" ? phase : "phase unknown" };
+    const open = await readOpenBot(c);
+    const bot = open.agentId ? (names.get(open.agentId) ?? null) : null;
+    opts.onPhase?.(open.phase, bot);
+    const phase = open.phase;
+    if (phase === "away" || phase === "asleep") {
+      const who = bot ? `${bot}'s computer` : "The open Bot's computer";
+      return {
+        ok: true,
+        asleep: true,
+        detail: `${who} is asleep (${phase}). Tasks and routine changes still work, and routine list and run ask the Bot. Reading and downloads wait until the Grok Bot window is in front.`,
+      };
+    }
+    return { ok: true, detail: typeof phase === "string" ? `${bot ?? "the open Bot"}: ${phase}` : "phase unknown" };
   });
 
   return { ok: checks.every((ch) => ch.ok), checks };
@@ -170,7 +196,7 @@ export function probeWarnings(r: ProbeResult): string[] {
         out.push(ch.detail.startsWith("Grok usage used up") ? `${ch.detail}.` : `Couldn't read Grok usage (${ch.detail}).`);
         break;
       case "awake":
-        out.push(`${ch.detail}.`);
+        // Asleep isn't a fault: health says so in asleep, asleepSince and worksWhileAsleep.
         break;
     }
   }

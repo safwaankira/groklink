@@ -4,13 +4,15 @@ import { rmSync } from "node:fs";
 import { VERSION } from "../shared/version.ts";
 import { EventLog } from "./events.ts";
 import { baseLayer, Jobs } from "./jobs.ts";
+import { PhaseWatch } from "./phase.ts";
 import { SelfTest } from "./selftest.ts";
 import { daemonMethods, guardSocket, startServer } from "./server.ts";
-import { ensureState, logger } from "./state.ts";
+import { debugLogger, ensureState, logger, rotate } from "./state.ts";
 import { Transport, transportMode } from "./transport.ts";
 
 const { paths, token } = ensureState();
 const log = logger(paths.log);
+rotate(paths.out, { copy: true });
 const transport = new Transport(transportMode(), log);
 log(`start groklinkd ${VERSION} (${transport.mode})`);
 const events = new EventLog(paths.events);
@@ -18,7 +20,8 @@ const jobs = new Jobs({ dir: paths.jobs, events, layer: baseLayer(transport), li
 const selftest = new SelfTest({ home: paths.home, cdp: () => transport.requireCdp(), log });
 
 let server: Awaited<ReturnType<typeof startServer>>;
-const methods = daemonMethods(transport, { jobs, events, selftest, log });
+const phase = new PhaseWatch();
+const methods = daemonMethods(transport, { jobs, events, selftest, log, phase, wake: { debug: debugLogger(log) } });
 const listen = () => startServer({ socketPath: paths.socket, token, methods, log });
 try {
   server = await listen();
@@ -41,6 +44,12 @@ const watch = [
   setInterval(() => {
     if (transport.connected) selftest.checkVersion().catch((e) => log(`self-test error: ${(e as Error).message}`));
   }, 60_000),
+  // daemon.out is written by launchd, which keeps it open: copy it away and empty it rather than moving it.
+  setInterval(() => rotate(paths.out, { copy: true }), 10 * 60_000),
+  // For health's asleep and asleepSince.
+  setInterval(() => {
+    if (transport.connected) phase.check(transport.requireCdp()).catch(() => {});
+  }, 30_000),
 ];
 console.log(`groklinkd ${VERSION} running (${transport.mode})`);
 

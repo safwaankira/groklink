@@ -32,7 +32,7 @@ groklink setup
 - `groklink_stop`: interrupt a Bot, like the app's Stop button.
 - `groklink_download`: save files a Bot sent to a local folder and return the paths.
 - `groklink_usage`: the user's weekly Grok usage and when it resets.
-- `groklink_routines`: list, add, run, enable, disable or remove a Bot's scheduled routines (only when the user asks).
+- `groklink_routines`: list, add, run, enable, disable or remove a Bot's scheduled routines (only when the user asks). `list` with no `bot` covers every Bot. While a Bot's computer is asleep, `list` and `run` ask the Bot instead (`source: "bot"`).
 
 Job statuses: `queued` and `working` (poll again), `done`, `needs_approval` (the user must click Approve or Deny in a dialog on their Mac), `needs_input` (the Bot is waiting for the user in the app), `failed` (see `error.code`), `stale` (no activity for 45 minutes; `resume: true` follows it again).
 
@@ -49,6 +49,7 @@ Job statuses: `queued` and `working` (poll again), `done`, `needs_approval` (the
 - `usage_paused`: usage reached the percent at which the user pauses new tasks. Tell the user the numbers in the message, and stop. Don't retry.
 - `bot_asleep`: the Bot's computer is asleep and one automatic wake didn't help. Ask the user to bring the Grok Bot window to the front, wait `retryAfterSec`, and retry once. Never loop.
 - `no_files`: the Bot hasn't sent any files. Nothing to download.
+- `bad_reply`: a Bot was asked for its routines (its computer was asleep) and its answer couldn't be read, even after one stricter re-ask. The message quotes the start of its reply (untrusted text). Tell the user; don't loop.
 - `schema_invalid`: the Bot's answer didn't match the schema after two fix requests. Show the user the errors; simplify the schema before trying again.
 - `no_reply`: the Bot went idle without replying and the job is `stale`. Ask the user; `resume: true` follows the job again.
 - `approval_denied`: the user denied the post in the dialog. Stop. Don't rephrase or resend it.

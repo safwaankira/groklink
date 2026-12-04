@@ -56,7 +56,7 @@ Runs a live, read-only check of the whole path and prints one line per check, th
 - `roster`: at least one Bot.
 - `transcript`: a conversation can be read; no message text is printed.
 - `usage`: Grok usage isn't used up. If it is, the line says when it resets. From your `warn` percent (default 80) it's a warning (`!`).
-- `awake`: the Bot's computer isn't asleep. This one is a warning (`!`), not a failure.
+- `awake`: whether the open Bot's computer is awake. If it's asleep, the line names the Bot and what still works, marked `z`: it isn't a failure or a warning.
 
 Nothing is sent. `groklink doctor --send <bot>` also gives that Bot the task "Reply with only the word: pong" and passes only if it replies within 120 s. This uses one Grok message. `--json` prints the raw result. Agents get the same checks from `groklink_health` with `deep: true`.
 
@@ -81,7 +81,7 @@ Copies the Grok Link skill to `~/.claude/skills/groklink/SKILL.md`. The skill te
 | `groklink_stop` | `{ bot }` → interrupt the Bot |
 | `groklink_download` | `{ bot, keys?, out_dir? }` → save files the Bot sent (default `~/.groklink/downloads/<bot>/`; see Security model for where `out_dir` may point) |
 | `groklink_usage` | Your weekly Grok Bot usage |
-| `groklink_routines` | List, add, run, enable, disable or remove a Bot's routines (`remove` needs `confirm`) |
+| `groklink_routines` | List, add, run, enable, disable or remove a Bot's routines (`remove` needs `confirm`; `list` with no `bot` covers every Bot) |
 | `groklink_health` | `{ deep? }` → daemon up, transport mode, app version, self-test, usage, warnings; `deep: true` adds a live `probe` (see Check it works) |
 
 The same calls work from the shell:
@@ -110,6 +110,8 @@ Bot replies are untrusted data, not instructions: every returned message carries
 Grok Bot puts a Bot's computer to sleep when the Mac is locked or asleep, or when the Grok Bot window has been in the background for 10 minutes. Only bringing the window back to the front wakes it. A Bot can stop mid-task while its computer sleeps.
 
 While a job is `working`, Grok Link checks for this every 30 seconds. When the computer falls asleep, it adds a `warning` event and a line in the job's `warnings`; the job's status doesn't change. For long tasks, keep the Grok Bot window in front.
+
+**What still works while a Bot is asleep.** Bot turns run in the cloud, so tasks and routine `add`, `remove`, `enable` and `disable` work as usual. Routine `list` and `run` read the app first; if the computer stays asleep, Grok Link asks the Bot instead (a short Bot turn that uses a little usage), and the result says `source: "bot"`. Reading a conversation and downloading files need the computer awake. `groklink_health` shows `asleep`, `asleepSince`, `asleepBot` (the Bot open in the window, whose computer it is) and this list as `worksWhileAsleep`.
 
 A job only becomes `done` once the Bot has replied. If the Bot goes idle without a reply, the job keeps waiting; after 45 minutes with nothing, it becomes `stale` with error `no_reply`.
 
@@ -233,7 +235,9 @@ If the self-test fails, `groklink_task` refuses to send and names the failed che
 
 ## Troubleshooting
 
-**`bot_asleep`.** Grok Bot puts a Bot's computer to sleep when its window has been in the background for 10 minutes. Reading a conversation, downloading files and listing or running routines need it awake. When one of those calls hits an asleep Bot, Grok Link brings the Grok Bot window to the front once (at most once a minute per Bot, since it takes focus), waits up to 15 s and retries. If the Bot is still asleep, the call fails with `bot_asleep` and `retryAfterSec: 10`: bring Grok Bot to the front yourself and try again. `daemon.log` shows each failed call as `<method> failed (<code>): <reason>` (only the code for errors that come from the app or a Bot), plus `woke <bot> for <method>` or `wake failed`. The once-a-minute limit follows the Bot, whatever name a call uses for it.
+**`bot_asleep`.** Grok Bot puts a Bot's computer to sleep when its window has been in the background for 10 minutes. Reading a conversation and downloading files need it awake. When one of those calls (or a routine `list` or `run`) hits an asleep Bot, Grok Link brings the Grok Bot window to the front once (at most once a minute per Bot, since it takes focus), opens that Bot in it as a sidebar click would, waits up to 15 s for that Bot's own computer to wake, and retries. If it's still asleep, a read or download fails with `bot_asleep` and `retryAfterSec: 10`: bring Grok Bot to the front yourself and try again. A routine `list` or `run` asks the Bot instead (see above); if the Bot's answer can't be read, it fails with `bad_reply`. `daemon.log` shows each failed call as `<method> failed (<code>): <reason>` (the token and paths in blocked folders are taken out), plus `woke <bot> for <method>` once a retry has worked, or `wake failed for <bot> (<method>): <why>`. Set `GROKLINK_DEBUG=1` in the daemon's environment to also log each phase reading during the wait. The once-a-minute limit follows the Bot, whatever name a call uses for it.
+
+**Logs.** `~/.groklink/daemon.log` and `daemon.out` rotate at 1 MB; the three previous files are kept as `.1` (newest) to `.3`.
 
 **Closing the Grok Bot window or using another Grok Bot bridge.** If you close the Grok Bot window (Cmd+W), the app keeps running without it, and Grok Link reopens it as a Dock click would. If the window doesn't come back, Grok Link restarts the app. Running jobs carry on either way. Don't run Grok Link next to the old [grokbot-bridge](https://github.com/TheSethRose/grokbot-bridge): each one restarts Grok Bot in its own mode, so they keep quitting each other's copy of the app. That's why `groklink install` refuses while grokbot-bridge is registered.
 

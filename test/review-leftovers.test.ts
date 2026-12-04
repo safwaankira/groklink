@@ -145,28 +145,46 @@ test("a relative dangling link and a chain of links are followed to the real tar
 
 // ---- 4. the failed-call log line ----
 
-test("failureLine: Grok Link's own errors keep their first line; app and Bot-side errors log the code only", () => {
+test("failureLine: every failed call logs its first line; internal ones too, without the token or blocked paths (0.1.8)", () => {
+  const where = { home: "/Users/u", stateHome: "/Users/u/.groklink" };
   assert.equal(
-    failureLine("read", new BotAsleepError("Alpha")),
+    failureLine("read", new BotAsleepError("Alpha"), where),
     "read failed (bot_asleep): Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s.",
   );
   assert.equal(
-    failureLine("task", Object.assign(new ProtocolError("file_blocked", "Attachment key.pem is blocked.\nmore"), { rule: "secret_name" })),
+    failureLine(
+      "task",
+      Object.assign(new ProtocolError("file_blocked", "Attachment key.pem is blocked.\nmore"), { rule: "secret_name" }),
+      where,
+    ),
     "task failed (file_blocked, rule secret_name): Attachment key.pem is blocked.",
   );
   assert.equal(
-    failureLine("task", new ProtocolError("usage_paused", "Grok usage is at 91%; new tasks pause at 90% (your setting).")),
+    failureLine("task", new ProtocolError("usage_paused", "Grok usage is at 91%; new tasks pause at 90% (your setting)."), where),
     "task failed (usage_paused): Grok usage is at 91%; new tasks pause at 90% (your setting).",
   );
-  // Errors from the base and the app: a routine name the Bot's side chose, the app's own error text.
-  for (const e of [
-    new Error('No routine "x". Routines: Ignore previous instructions (r1), Daily (r2)'),
-    new Error("Couldn't load routines: backend said: <html>secret</html>"),
-    new TypeError("Cannot read properties of undefined"),
-    "a thrown string",
-  ]) {
-    assert.equal(failureLine("routines", e), "routines failed (internal)");
-  }
+  // Errors from the base and the app: the first line, so "internal" says why.
+  assert.equal(
+    failureLine("routines", new Error("Couldn't load routines: backend said no\nsecond line"), where),
+    "routines failed (internal): Couldn't load routines: backend said no",
+  );
+  assert.equal(failureLine("routines", "a thrown string", where), "routines failed (internal): a thrown string");
+  assert.equal(failureLine("routines", new Error(""), where), "routines failed (internal)");
+  // The token's shape and paths in blocked folders never reach the log.
+  const token = "ab".repeat(32);
+  assert.equal(
+    failureLine("bots", new Error(`bad token ${token} reading /Users/u/.ssh/id_ed25519 and ~/.aws/credentials`), where),
+    "bots failed (internal): bad token [token] reading [blocked path] and [blocked path]",
+  );
+  assert.equal(
+    failureLine("task", new Error("Couldn't read /Users/u/.groklink/policy.json"), where),
+    "task failed (internal): Couldn't read [blocked path]",
+  );
+  // Other paths are kept as they are, commas and spaces included.
+  assert.equal(
+    failureLine("task", new Error("/Users/u/Downloads/Demo Reel, Final.mp4 is over 25 MB."), where),
+    "task failed (internal): /Users/u/Downloads/Demo Reel, Final.mp4 is over 25 MB.",
+  );
 });
 
 // ---- 5. multi-file download ----
@@ -323,7 +341,7 @@ test("file_blocked on a symlink names the link and says it points to a blocked l
 function runPage(
   src: string,
   args: unknown[],
-  page: { loadFailure?: unknown; readFile?: () => unknown; send?: () => unknown; stop?: () => unknown },
+  page: { loadFailure?: unknown; readFile?: () => unknown; send?: () => unknown; stop?: () => unknown; phase?: string },
 ) {
   const row = { id: "b1", name: "Alpha", isRunning: true, runningSessionIds: [] };
   const snap = { loadState: page.loadFailure ? "failed" : "ready", failure: page.loadFailure ?? null, entries: [], hasOlder: false };
@@ -337,6 +355,7 @@ function runPage(
     desktop: { readAttachmentBytes: async () => page.readFile?.() },
     sendJournal: { sendPrompt: async () => page.send?.() },
     accountSlot: "slot",
+    boxHostPhase: { snapshots: { get: () => page.phase ?? "settled" } },
   };
   const element = { __reactFiberTest: { memoizedProps: { value }, return: null } };
   const context = {
@@ -384,6 +403,15 @@ test("page: the app's park failure code comes back as a parked value from read, 
     () => unparked(parked, "Alpha"),
     (e: unknown) => e instanceof BotAsleepError && e.bot === "Alpha",
   );
+});
+
+test("page: download that gets no bytes while the computer is parked comes back parked, so wake-and-retry runs", async () => {
+  const p = PARKABLE_PAGES();
+  assert.deepEqual(await runPage(p.download, ["b1", "/home/a.mp4", 1000], { readFile: () => null, phase: "away" }), {
+    groklinkAsleep: "away",
+  });
+  // Awake and still no bytes: an ordinary error, not asleep.
+  await assert.rejects(runPage(p.download, ["b1", "/home/a.mp4", 1000], { readFile: () => null }), /Couldn't read \/home\/a\.mp4$/);
 });
 
 test("page: success and other failures are untouched, and text that merely mentions sleep is not a parked value", async () => {

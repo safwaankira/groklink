@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, test } from "node:test";
 import type { Message, Usage, WaitResult } from "../src/base/bot.ts";
 import { EventLog } from "../src/daemon/events.ts";
 import { type BotLayer, type Job, Jobs, type JobsOptions, SLEEP_WARNING, usageOut } from "../src/daemon/jobs.ts";
@@ -242,6 +242,33 @@ test("a failed send marks the job failed with the error", async () => {
   await until(() => file(jobId).status === "failed");
   assert.deepEqual(file(jobId).error, { code: "internal", message: "send journal rejected the prompt" });
   assert.equal(events.since(0, 50).at(-1)?.type, "failed");
+  // The failed event says why (0.1.8), so groklink_events shows it.
+  assert.equal(events.since(0, 50).at(-1)?.text, "internal: send journal rejected the prompt");
+});
+
+test("an attachment path with a comma and spaces is checked and sent as it is", async () => {
+  // A home folder of its own, away from the state folder (which attachments can't come from).
+  const user = mkdtempSync(join(tmpdir(), "glk-user-"));
+  after(() => rmSync(user, { recursive: true, force: true }));
+  const dir = join(user, "Downloads");
+  mkdirSync(dir, { recursive: true });
+  const attached = join(dir, "Demo Reel, Final - Cut 2.mp4");
+  writeFileSync(attached, "x");
+  const got: string[][] = [];
+  fake.layer.send = async (_botId, _brief, files) => {
+    got.push(files);
+    return "nonce_1";
+  };
+  const j = jobs({ home: user });
+  const { jobId } = await j.create({ bot: "Alpha", brief: "Describe this file.", files: [attached] });
+  await until(() => file(jobId).status === "working");
+  assert.deepEqual(file(jobId).files, [attached]);
+  assert.deepEqual(got, [[attached]]);
+  // A comma path that doesn't exist is reported whole, not split at the comma.
+  await assert.rejects(j.create({ bot: "Alpha", brief: "Describe this file.", files: [join(dir, "Gone, Really.mp4")] }), {
+    code: "bad_request",
+    message: `File not found: ${join(dir, "Gone, Really.mp4")}`,
+  });
 });
 
 test("a needs_input job isn't re-followed on reload once a newer user message exists", async () => {
@@ -359,6 +386,39 @@ test("the Bot's computer falling asleep adds one warning event and one warnings 
   assert.equal(warnings[0].text, SLEEP_WARNING);
   assert.deepEqual(file(jobId).warnings, [SLEEP_WARNING]);
   assert.equal(file(jobId).status, "working");
+  // finishing drops it: a parked computer only matters while the job is working
+  fake.waits[0].resolve({
+    status: "done",
+    messages: [{ key: "k1", role: "assistant", kind: "send-message/text", text: "pong", links: [], at: "2026-12-04T00:00:00.000Z" }],
+    elapsedMs: 1,
+  });
+  await until(() => file(jobId).status === "done");
+  assert.deepEqual(file(jobId).warnings, []);
+});
+
+test("the sleep warning goes away when the computer wakes, and activity shows the Bot still running meanwhile", async () => {
+  let phase: string | null = "settled";
+  fake.layer.phase = async () => phase;
+  fake.layer.running = async () => true;
+  const j = jobs({ phaseEveryMs: 10 });
+  const { jobId } = await j.create({ bot: "Alpha", brief: "Reply with the word pong and nothing else." });
+  await until(() => fake.waits.length === 1);
+  await until(() => file(jobId).activity?.computer === "settled");
+  const updatedAt = file(jobId).updatedAt;
+  phase = "away";
+  await until(() => (file(jobId).warnings ?? []).includes(SLEEP_WARNING));
+  assert.equal(file(jobId).activity?.botRunning, true);
+  assert.equal(file(jobId).activity?.computer, "away");
+  phase = "settled";
+  await until(() => !(file(jobId).warnings ?? []).includes(SLEEP_WARNING));
+  assert.equal(file(jobId).status, "working");
+  // activity refreshes never move updatedAt, the stale timer's clock
+  assert.equal(file(jobId).updatedAt, updatedAt);
+  const texts = events
+    .since(0, 50)
+    .filter((e) => e.type === "warning")
+    .map((e) => e.text);
+  assert.deepEqual(texts, [SLEEP_WARNING, "The Bot's computer is awake again."]);
 });
 
 const usageAt = (percentUsed: number, onDemand: Usage["onDemand"] = null): Usage => ({

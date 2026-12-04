@@ -10,7 +10,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { promisify } from "node:util";
 import { ProtocolError } from "../shared/protocol.ts";
 import type { CDP } from "./cdp.ts";
-import { ACCOUNT_SLOT, PAGE_ERROR, PAGE_PARKED, type Parked, parkable, store, unparked } from "./page.ts";
+import { ACCOUNT_SLOT, BOX_PHASE, PAGE_ERROR, PAGE_PARKED, type Parked, parkable, store, unparked } from "./page.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -291,7 +291,13 @@ const PAGE_DOWNLOAD = parkablePage(
   let r;
   try { r = await files.readAttachmentBytes({ path, agentId: id, maxBytes, viewSlot: slot }); }
   catch (e) { throw fail("Couldn't read " + path + " from the Bot's computer: ", e); }
-  if (!r || r.kind !== "bytes") throw new Error("Couldn't read " + path + (r && r.kind ? " (" + r.kind + ")" : ""));
+  if (!r || r.kind !== "bytes") {
+    const err = new Error("Couldn't read " + path + (r && r.kind ? " (" + r.kind + ")" : ""));
+    // A parked computer answers with no bytes instead of throwing; tag it so the caller's wake-and-retry runs.
+    const phase = ${BOX_PHASE};
+    if (phase === "away" || phase === "asleep") err.groklinkAsleep = String(phase);
+    throw err;
+  }
   const bytes = r.bytes instanceof Uint8Array ? r.bytes : new Uint8Array(r.bytes);
   let bin = "";
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
