@@ -418,7 +418,7 @@ test("the sleep warning goes away when the computer wakes, and activity shows th
     .since(0, 50)
     .filter((e) => e.type === "warning")
     .map((e) => e.text);
-  assert.deepEqual(texts, [SLEEP_WARNING, "The Bot's computer is awake again."]);
+  assert.deepEqual(texts, [SLEEP_WARNING, "The Bot's computer is awake again. No action needed."]);
 });
 
 const usageAt = (percentUsed: number, onDemand: Usage["onDemand"] = null): Usage => ({

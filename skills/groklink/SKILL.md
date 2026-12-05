@@ -15,7 +15,7 @@ Grok Link connects you to the user's Grok Bots (the Grok Bot desktop app on thei
   - `usage.out` is true, or the `usage` check's detail starts with "Grok usage used up": usage is used up. Tell them when it resets, and don't retry.
   - a warning says "Grok usage is at N% (warn at W%)": pass it on; tasks still run.
   - the `usage` check fails with any other detail: usage couldn't be read (not "used up"). Tell them, and ask before sending.
-- Pass any `warnings` lines on to the user. `asleep: true` in health means the open Bot's computer is asleep (`asleepBot` names it). Tasks still run, and `worksWhileAsleep` lists what else does, but a file-based task can wait until the user brings the Grok Bot window to the front.
+- Pass any `warnings` lines on to the user. `asleep: true` in health means the open Bot's computer is asleep (`asleepBot` names it). That's not a problem to report: tasks, jobs, reads, downloads and routines keep working (`worksWhileAsleep` lists them). Don't ask the user to bring the Grok Bot window to the front because of it.
 
 ## 2. Give a task
 - Call `groklink_bots` to get the exact Bot name, unless the user named one.
@@ -29,7 +29,7 @@ Call `groklink_job` with `{ jobId, wait_seconds }`, where `wait_seconds` is at m
 | status | Meaning | What to do |
 |---|---|---|
 | `queued` | Accepted, not sent yet | Poll again |
-| `working` | The Bot is on it | Poll again; read `warnings` |
+| `working` | The Bot is on it | Poll again. A "parked" warning says no action is needed: keep polling, don't ask the user anything |
 | `done` | The Bot replied | Use `messages` (and `result` if you gave a schema) |
 | `needs_approval` | The user's policy holds posts to X for approval; nothing was sent | Tell the user to click Approve (or Deny) in the dialog on their Mac, then poll again. You can't approve it |
 | `needs_input` | The Bot is waiting on the user, e.g. an approval card in the app | Tell the user to answer in Grok Bot, then poll again |
@@ -50,7 +50,7 @@ Call `groklink_job` with `{ jobId, wait_seconds }`, where `wait_seconds` is at m
 - Don't attach secrets, keys or private files. The daemon blocks many sensitive files anyway.
 
 ## 5. Asleep Bots and blocked files
-- **`bot_asleep`:** the Bot's computer is asleep. Grok Bot parks it when its window has been in the background for 10+ minutes. Grok Link already tried to wake it once. Ask the user to bring the Grok Bot window to the front, wait `retryAfterSec` (10 s), then retry **once**. Never loop.
+- **`bot_asleep`:** the Bot's computer is asleep. Grok Bot parks it when its window has been in the background for 10+ minutes. Grok Link already tried the call and retried it once. Wait `retryAfterSec` (10 s) and retry **once** yourself. Only if that also fails with `bot_asleep`, ask the user to bring the Grok Bot window to the front. Never loop.
 - **`file_blocked`:** the file matched an attachment rule (the message names the rule and the file). Don't retry with the same file or a renamed copy; tell the user.
 - **`no_files`:** the Bot hasn't sent any files to download.
 

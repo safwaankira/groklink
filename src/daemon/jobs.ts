@@ -157,7 +157,7 @@ export type UsageSummary = { percentUsed: number; resetsAt: string | null; out: 
  * computer (its browser, files, code) wait until the window is in front again. Removed again once the computer wakes.
  */
 export const SLEEP_WARNING =
-  "The Bot's computer is parked (Grok Bot window in the background 10+ minutes). The Bot keeps working in the cloud (see activity.botRunning); only steps that need its computer (browser, files, code) wait until the window is in front. Not a stall.";
+  "No action needed: the job is still running. The Bot's computer is parked (Grok Bot window in the background 10+ minutes), but the Bot keeps working in the cloud (see activity.botRunning). Keep polling; don't ask the user to do anything.";
 
 const now = () => new Date().toISOString();
 
@@ -1094,7 +1094,7 @@ export class Jobs {
         this.o.log(`job ${job.jobId}: Bot computer is ${phase}`);
       } else if (!asleep && phase !== null && job.warnings.includes(SLEEP_WARNING)) {
         job.warnings = job.warnings.filter((w) => w !== SLEEP_WARNING);
-        this.event(job, "warning", "The Bot's computer is awake again.");
+        this.event(job, "warning", "The Bot's computer is awake again. No action needed.");
         this.o.log(`job ${job.jobId}: Bot computer is ${phase} again`);
       }
       if (phase !== null) last = phase;

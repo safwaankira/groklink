@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import type { CDP } from "../src/base/cdp.ts";
 import { BOX_PHASE, PAGE_BOT_PHASE, PAGE_SELECT_BOT } from "../src/base/page.ts";
+import { TOOLS } from "../src/client/mcp.ts";
 import { call } from "../src/client/socket.ts";
-import { checkAttachment } from "../src/daemon/jobs.ts";
+import { checkAttachment, SLEEP_WARNING } from "../src/daemon/jobs.ts";
+import { WORKS_WHILE_ASLEEP } from "../src/daemon/phase.ts";
 import { daemonMethods, isAsleep, type Link, logLine, startServer, Waker } from "../src/daemon/server.ts";
 import { ensureState, statePaths } from "../src/daemon/state.ts";
-import { BotAsleepError, ProtocolError } from "../src/shared/protocol.ts";
+import { BotAsleepError, botAsleepMessage, ProtocolError } from "../src/shared/protocol.ts";
 
 const BOT = {
   id: "b1",
@@ -105,7 +107,10 @@ const fileMessage = {
 
 function methods(app: ReturnType<typeof fakeApp>, now = { t: 0 }, extraLink: Partial<Link> = {}) {
   const lines: string[] = [];
-  const m = daemonMethods({ ...app.link, ...extraLink }, { log: (l) => lines.push(l), wake: { waitMs: 200, pollMs: 5, now: () => now.t } });
+  const m = daemonMethods(
+    { ...app.link, ...extraLink },
+    { log: (l) => lines.push(l), wake: { waitMs: 200, pollMs: 5, retryMs: 1, now: () => now.t } },
+  );
   return { m, lines };
 }
 
@@ -149,7 +154,7 @@ test("asleep → wake succeeds → the retry works (read)", async () => {
   assert.ok(lines.includes("woke Alpha for read"));
 });
 
-test("asleep → wake fails (still away) → bot_asleep with retryAfterSec 10, never internal; the log says wake failed", async () => {
+test("asleep → wake fails (still away) → one plain retry → bot_asleep with retryAfterSec 10, never internal; the log says why", async () => {
   const app = fakeApp({ messages: [fileMessage], asleepReads: 5 });
   const { m, lines } = methods(app, { t: 0 }, { wake: async () => {} }); // the window came forward but the phase stays away
   await assert.rejects(
@@ -158,12 +163,16 @@ test("asleep → wake fails (still away) → bot_asleep with retryAfterSec 10, n
       assert.ok(e instanceof BotAsleepError);
       assert.equal(e.code, "bot_asleep");
       assert.equal(e.retryAfterSec, 10);
-      assert.equal(e.message, "Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s.");
+      assert.equal(
+        e.message,
+        "Alpha's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
+      );
       return true;
     },
   );
   assert.ok(lines.some((l) => l.startsWith("wake failed for Alpha (download)")));
-  assert.equal(app.counts.fileReads, 1, "no retry when the wake didn't work");
+  assert.ok(lines.includes("download for Alpha: still asleep on the retry"));
+  assert.equal(app.counts.fileReads, 2, "one retry even when the wake didn't work, and only one");
 });
 
 test("asleep → woke but still asleep on the retry → bot_asleep (one retry only)", async () => {
@@ -178,7 +187,7 @@ test("asleep → woke but still asleep on the retry → bot_asleep (one retry on
   assert.ok(!lines.some((l) => l.startsWith("woke")), "woke is logged only when the retry works");
 });
 
-test("focus rate limit: at most one wake per Bot per 60 s; the next call fails fast with bot_asleep", async () => {
+test("focus rate limit: at most one wake per Bot per 60 s; within it, the call still gets its one plain retry", async () => {
   const app = fakeApp({ messages: [fileMessage], asleepReads: 1 });
   const now = { t: 1_000_000 };
   const { m, lines } = methods(app, now);
@@ -188,12 +197,18 @@ test("focus rate limit: at most one wake per Bot per 60 s; the next call fails f
   app.page.phase = "away";
   app.page.asleepReads = 1;
   now.t += 30_000;
+  await m.download({ bot: "Alpha" });
+  assert.equal(app.counts.wakes, 1);
+  assert.ok(lines.some((l) => l.startsWith("wake skipped for Alpha (download)")));
+  assert.ok(lines.includes("download for Alpha worked on the retry"));
+  // Still asleep on that retry too: now it's bot_asleep.
+  app.page.phase = "away";
+  app.page.asleepReads = 2;
   await assert.rejects(
     Promise.resolve().then(() => m.download({ bot: "Alpha" })),
     { code: "bot_asleep" },
   );
   assert.equal(app.counts.wakes, 1);
-  assert.ok(lines.some((l) => l.startsWith("wake skipped for Alpha (download)")));
   // After 60 s it may wake again.
   now.t += 31_000;
   app.page.asleepReads = 1;
@@ -205,7 +220,12 @@ test("the rate limit is per Bot", async () => {
   const app = fakeApp();
   const lines: string[] = [];
   let wakes = 0;
-  const w = new Waker({ ...app.link, wake: async () => void wakes++ }, (l) => lines.push(l), { waitMs: 20, pollMs: 5, now: () => 0 });
+  const w = new Waker({ ...app.link, wake: async () => void wakes++ }, (l) => lines.push(l), {
+    waitMs: 20,
+    pollMs: 5,
+    retryMs: 1,
+    now: () => 0,
+  });
   const asleep = (bot: string) => () => Promise.reject(new BotAsleepError(bot));
   const alpha = { id: "b1", name: "Alpha" };
   await assert.rejects(w.attempt("read", alpha, asleep("Alpha")), { code: "bot_asleep" });
@@ -224,7 +244,7 @@ test("the rate limit is per Bot", async () => {
 
 test("non-asleep errors are passed through untouched, with no wake", async () => {
   const app = fakeApp();
-  const w = new Waker(app.link, () => {}, { waitMs: 20, pollMs: 5 });
+  const w = new Waker(app.link, () => {}, { waitMs: 20, pollMs: 5, retryMs: 1 });
   await assert.rejects(
     w.attempt("read", { id: "b1", name: "Alpha" }, () => Promise.reject(new ProtocolError("not_found", "nope"))),
     { code: "not_found" },
@@ -267,7 +287,11 @@ test("routine actions that message the Bot are never retried; an asleep failure 
   };
   await assert.rejects(
     Promise.resolve().then(() => m.routines({ action: "remove", bot: "Alpha", routine: "Daily", confirm: "Daily" })),
-    { code: "bot_asleep", message: "Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s." },
+    {
+      code: "bot_asleep",
+      message:
+        "Alpha's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
+    },
   );
   assert.equal(sends, 1, "not retried");
   assert.equal(app.counts.wakes, 0);
@@ -321,7 +345,7 @@ function twoBots(betaWakesAfter: number) {
 test("wake: Alpha being awake never counts for Beta; the call fails with bot_asleep and nothing logs woke", async () => {
   const app = twoBots(Number.POSITIVE_INFINITY);
   const lines: string[] = [];
-  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 40, pollMs: 5 });
+  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 40, pollMs: 5, retryMs: 1 });
   await assert.rejects(w.attempt("routines", { id: "b", name: "Beta" }, app.routinesB), { code: "bot_asleep" });
   assert.deepEqual(app.state.selects, ["b"], "Beta was opened, as a sidebar click would");
   assert.ok(!lines.some((l) => l.startsWith("woke")));
@@ -332,7 +356,7 @@ test("wake: succeeds once Beta's own phase turns settled, and logs woke only aft
   const app = twoBots(3);
   const lines: string[] = [];
   const debug: string[] = [];
-  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 2000, pollMs: 5, debug: (l) => debug.push(l) });
+  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 2000, pollMs: 5, retryMs: 1, debug: (l) => debug.push(l) });
   assert.deepEqual(await w.attempt("routines", { id: "b", name: "Beta" }, app.routinesB), { bot: "Beta", routines: [] });
   assert.equal(app.state.open, "b");
   assert.equal(app.state.wakes, 1);
@@ -344,23 +368,26 @@ test("wake: succeeds once Beta's own phase turns settled, and logs woke only aft
 test("wake: settled, but the retry is still asleep → bot_asleep and no woke line", async () => {
   const app = twoBots(1);
   const lines: string[] = [];
-  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 200, pollMs: 5 });
+  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 200, pollMs: 5, retryMs: 1 });
   await assert.rejects(
     w.attempt("routines", { id: "b", name: "Beta" }, () => Promise.reject(new BotAsleepError("Beta"))),
     { code: "bot_asleep" },
   );
-  assert.deepEqual(lines, ["wake failed for Beta (routines): still asleep on the retry"]);
+  assert.deepEqual(lines, ["routines for Beta: still asleep on the retry"]);
 });
 
 test("wake: a Bot that can't be opened in the window isn't waited on", async () => {
   const app = twoBots(1);
   const lines: string[] = [];
-  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 200, pollMs: 5 });
+  const w = new Waker(app.link, (l) => lines.push(l), { waitMs: 200, pollMs: 5, retryMs: 1 });
   await assert.rejects(
     w.attempt("read", { id: "gone", name: "Gone" }, () => Promise.reject(new BotAsleepError("Gone"))),
     { code: "bot_asleep" },
   );
-  assert.deepEqual(lines, ["wake failed for Gone (read): couldn't open it in the Grok Bot window"]);
+  assert.deepEqual(lines, [
+    "wake failed for Gone (read): couldn't open it in the Grok Bot window",
+    "read for Gone: still asleep on the retry",
+  ]);
 });
 
 // ---- no_files ----
@@ -434,7 +461,7 @@ test("log lines: every failed call logs <method> failed (<code>[, rule <rule>]):
   // Every failed call keeps its first line only (0.1.8: internal ones too, so the log says why).
   assert.deepEqual(lines, [
     "task failed (file_blocked, rule secret_name): Attachment key.pem is a credential file (rule secret_name); Grok Link won't send it.",
-    "read failed (bot_asleep): Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s.",
+    "read failed (bot_asleep): Alpha's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
     `routines failed (internal): ${APP_ASLEEP}`,
     "bots failed (internal): boom",
   ]);
@@ -484,4 +511,85 @@ test("file_blocked names the rule and the basename, and says not to retry", () =
   assert.equal(r?.rule, "attach_roots");
   assert.match(r?.message ?? "", /^Attachment notes\.md is outside the folders listed in attach-roots\.json \(rule attach_roots\)/);
   assert.ok(existsSync(fine));
+});
+
+// ---- 0.1.9: try first, one retry, and texts addressed to the agent ----
+
+test("read while the Bot's computer is asleep: tried at once and works, with no wake, no retry and no log line", async () => {
+  const app = fakeApp({ phase: "away", messages: [fileMessage] });
+  const { m, lines } = methods(app);
+  const r = (await m.read({ bot: "Alpha" })) as { messages: unknown[] };
+  assert.equal(r.messages.length, 1);
+  assert.equal(app.counts.wakes, 0);
+  assert.deepEqual(lines, []);
+});
+
+test("download while asleep and nothing can wake it: one plain retry, which works, so no bot_asleep", async () => {
+  const app = fakeApp({ messages: [fileMessage], asleepReads: 1 });
+  const { m, lines } = methods(app, { t: 0 }, { wake: undefined });
+  const r = (await m.download({ bot: "Alpha" })) as { files: unknown[] };
+  assert.equal(r.files.length, 1);
+  assert.equal(app.counts.fileReads, 2);
+  assert.equal(app.counts.wakes, 0);
+  assert.deepEqual(lines, ["wake failed for Alpha (download): no window to bring to the front", "download for Alpha worked on the retry"]);
+});
+
+test("bot_asleep only after the attempt and exactly one retry both fail, with a pause before the retry", async () => {
+  const lines: string[] = [];
+  const app = fakeApp();
+  const w = new Waker({ ...app.link, wake: undefined }, (l) => lines.push(l), { retryMs: 30 });
+  let tries = 0;
+  const t0 = Date.now();
+  await assert.rejects(
+    w.attempt("read", { id: "b1", name: "Alpha" }, async () => {
+      tries++;
+      throw new BotAsleepError("Alpha");
+    }),
+    (e: Error & { code?: string; retryAfterSec?: number }) => {
+      assert.equal(e.code, "bot_asleep");
+      assert.equal(e.retryAfterSec, 10);
+      assert.equal(e.message, botAsleepMessage("Alpha"));
+      return true;
+    },
+  );
+  assert.equal(tries, 2);
+  assert.ok(Date.now() - t0 >= 25, "paused before the retry");
+  assert.equal(lines.at(-1), "read for Alpha: still asleep on the retry");
+});
+
+test("bot_asleep's message speaks to the agent: retry once first, ask the user only if that fails", () => {
+  const msg = new BotAsleepError("Beta").message;
+  assert.equal(
+    msg,
+    "Beta's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
+  );
+  assert.ok(!msg.startsWith("Bring"), "not an order to the user");
+  assert.ok(msg.indexOf("Retry once") < msg.indexOf("ask the user"));
+});
+
+test("a job's parked warning says no action is needed", () => {
+  assert.match(SLEEP_WARNING, /^No action needed: the job is still running\./);
+  assert.match(SLEEP_WARNING, /Keep polling; don't ask the user to do anything\./);
+  assert.doesNotMatch(SLEEP_WARNING, /bring|front is/i);
+});
+
+test("health lists read, download and job among what works while asleep", () => {
+  for (const what of ["task", "job", "read", "download (tried, then retried once)"]) assert.ok(WORKS_WHILE_ASLEEP.includes(what), what);
+});
+
+test("tool descriptions: asleep is no reason to ask the user; parked is informational; ask only after a retried bot_asleep", () => {
+  const d = Object.fromEntries(TOOLS.map((t) => [t.name.replace("groklink_", ""), t.description]));
+  assert.match(d.task, /Tasks work while the Bot's computer is asleep; don't ask the user to bring the window forward\./);
+  assert.match(
+    d.job,
+    /a "parked" warning is informational \(the job keeps running\): keep polling; don't tell the user it's stuck or ask them to do anything\./,
+  );
+  assert.match(d.read, /Works while the Bot's computer is asleep; just call it\./);
+  assert.match(d.download, /Tried even while the Bot's computer is asleep; just call it\./);
+  assert.match(d.routines, /All actions work while the Bot's computer is asleep\./);
+  const ask =
+    "bot_asleep: retry once after retryAfterSec; only if that fails too, ask the user to bring the Grok Bot window to the front. Never loop.";
+  for (const name of ["read", "download", "routines"]) assert.ok(d[name].includes(ask), name);
+  // Nowhere does a description tell the agent to ask the user first.
+  for (const [name, text] of Object.entries(d)) assert.doesNotMatch(text, /If it fails with bot_asleep, ask the user/, name);
 });

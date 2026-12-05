@@ -61,13 +61,20 @@ export class ProtocolError extends Error {
 /** How long to wait before retrying a call that failed because the Bot's computer was asleep. */
 export const ASLEEP_RETRY_SEC = 10;
 
+/**
+ * Addressed to the agent, not the user: Grok Link has already tried the call and retried it once. The agent retries once
+ * more, and only if that fails too asks the user for anything.
+ */
+export const botAsleepMessage = (bot: string) =>
+  `${bot}'s computer is asleep; this step needs it. Retry once after ~${ASLEEP_RETRY_SEC} s. Only if that fails, ask the user to bring the Grok Bot window to the front.`;
+
 /** The Bot's computer is asleep (Grok Bot parks it while its window is in the background): expected and temporary. */
 export class BotAsleepError extends ProtocolError {
   readonly retryAfterSec = ASLEEP_RETRY_SEC;
   readonly bot: string;
 
   constructor(bot: string) {
-    super("bot_asleep", `${bot}'s computer is asleep. Bring the Grok Bot window to the front, then try again in ~${ASLEEP_RETRY_SEC} s.`);
+    super("bot_asleep", botAsleepMessage(bot));
     this.name = "BotAsleepError";
     this.bot = bot;
   }

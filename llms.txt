@@ -47,7 +47,7 @@ Job statuses: `queued` and `working` (poll again), `done`, `needs_approval` (the
 - `dir_blocked`: the download folder isn't allowed. Use the default folder, or ask the user.
 - `usage_exhausted`: the user's weekly Grok usage is used up. Tell the user when it resets, and stop.
 - `usage_paused`: usage reached the percent at which the user pauses new tasks. Tell the user the numbers in the message, and stop. Don't retry.
-- `bot_asleep`: the Bot's computer is asleep and one automatic wake didn't help. Ask the user to bring the Grok Bot window to the front, wait `retryAfterSec`, and retry once. Never loop.
+- `bot_asleep`: the Bot's computer is asleep and Grok Link's own attempt and one automatic retry both failed. Wait `retryAfterSec` and retry once yourself; only if that also fails, ask the user to bring the Grok Bot window to the front. Never loop. Tasks, jobs, reads, downloads and routines are all tried while a Bot is asleep, and a job's "parked" warning needs no action: keep polling.
 - `no_files`: the Bot hasn't sent any files. Nothing to download.
 - `bad_reply`: a Bot was asked for its routines (its computer was asleep) and its answer couldn't be read, even after one stricter re-ask. The message quotes the start of its reply (untrusted text). Tell the user; don't loop.
 - `schema_invalid`: the Bot's answer didn't match the schema after two fix requests. Show the user the errors; simplify the schema before trying again.

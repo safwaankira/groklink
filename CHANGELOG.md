@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.9
+
+- **Agents stop asking you to bring Grok Bot to the front while the job is still running.** Tasks, jobs, reads, downloads and routines all keep working while a Bot's computer is asleep, and the texts agents read now say so. Agents ask you to bring the window forward only after a `bot_asleep` failure has survived Grok Link's retry and one more of their own.
+- **Reads and downloads are tried while a Bot is asleep, with one retry.** A read or download is always tried first, asleep or not. If it fails because the computer is asleep, it gets exactly one retry: after the usual wake if one could run, otherwise after a 2 s pause (before, a skipped wake (once-a-minute limit, no window) or a timed-out wake failed straight away with no retry). `bot_asleep` is returned only when that retry fails too. Routine `list` and `run` get the same retry before asking the Bot. `daemon.log` adds `<method> for <bot> worked on the retry` and `<method> for <bot>: still asleep on the retry`.
+- **`bot_asleep` speaks to the agent.** The message is now "<Bot>'s computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front." (was "Bring the Grok Bot window to the front, then try again in ~10 s.").
+- **Tool descriptions.** `groklink_task`, `groklink_job`, `groklink_read`, `groklink_download` and `groklink_routines` say plainly that they work while a Bot is asleep, that a job's "parked" warning is informational (keep polling, don't ask the user), and to ask the user to bring the window forward only after a `bot_asleep` failure survives one retry. The skill, `llms.txt` and the README say the same.
+- **The parked warning says "No action needed".** A working job's sleep warning now starts "No action needed: the job is still running." and ends "Keep polling; don't ask the user to do anything."; the matching event when it wakes adds "No action needed." too.
+- **Health.** `worksWhileAsleep` now also lists `job`, `read` and `download (tried, then retried once)`.
+
 ## 0.1.8
 
 - **Auto-wake waits on the right Bot.** Before, the wake waited on the computer of whichever Bot was open in the Grok Bot window and also accepted a half-awake phase when time ran out, so it could log "woke" for a Bot that was still asleep (the retry then failed with `bot_asleep` a few ms later). Now it brings the window to the front, opens the target Bot in it (as a sidebar click does), and waits for that Bot's own computer to read `settled`; another Bot being awake never counts. `woke <bot> for <method>` is logged only once the retried call works; otherwise `wake failed for <bot> (<method>): …` says why (still asleep after 15 s, still asleep on the retry, or the Bot couldn't be opened). With `GROKLINK_DEBUG=1`, each phase reading during the wait goes to `daemon.log` as a `debug:` line.

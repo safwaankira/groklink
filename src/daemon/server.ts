@@ -40,6 +40,8 @@ export type WakeOptions = {
   pollMs?: number;
   /** Bring the window to the front at most once per this long per Bot (60 s): it takes focus from the user. */
   cooldownMs?: number;
+  /** When no wake could run (rate limit, no window, the wake timed out): pause this long before the one retry (2 s). */
+  retryMs?: number;
   now?: () => number;
   /** Debug-level lines: each phase reading during the wait. */
   debug?: Log;
@@ -54,6 +56,10 @@ const phaseWord = (phase: unknown) => (typeof phase === "string" && /^[a-z_-]{1,
  * computer to read "settled", and retry the call once. The app keeps one phase, for the computer of the Bot open in
  * the window, so the wait reads it only while the target Bot is the open one: another Bot being awake never counts.
  * "woke" is logged only once the retried call works; otherwise the call fails with `bot_asleep`.
+ *
+ * The call is always tried first, asleep or not (reads usually work while the computer sleeps), and an asleep failure
+ * always gets exactly one retry: after the wake when it worked, otherwise after a short pause. `bot_asleep` is thrown
+ * only when that retry fails too.
  */
 export class Waker {
   private last = new Map<string, number>();
@@ -67,7 +73,7 @@ export class Waker {
     this.log = log;
     const { debug, ...rest } = opts;
     this.debug = debug ?? (() => {});
-    this.o = { waitMs: 15_000, pollMs: 500, cooldownMs: 60_000, now: Date.now, ...rest };
+    this.o = { waitMs: 15_000, pollMs: 500, cooldownMs: 60_000, retryMs: 2_000, now: Date.now, ...rest };
   }
 
   /** Run `fn`; if it fails because `bot`'s computer is asleep, wake it once and retry once. */
@@ -76,16 +82,17 @@ export class Waker {
       return await fn();
     } catch (e) {
       if (!isAsleep(e)) throw e;
-      if (!(await this.wake(bot, method))) throw new BotAsleepError(bot.name);
+      const woke = await this.wake(bot, method);
+      if (!woke) await new Promise((r) => setTimeout(r, this.o.retryMs));
       let r: T;
       try {
         r = await fn();
       } catch (again) {
         if (!isAsleep(again)) throw again;
-        this.log(`wake failed for ${bot.name} (${method}): still asleep on the retry`);
+        this.log(`${method} for ${bot.name}: still asleep on the retry`);
         throw new BotAsleepError(bot.name);
       }
-      this.log(`woke ${bot.name} for ${method}`);
+      this.log(woke ? `woke ${bot.name} for ${method}` : `${method} for ${bot.name} worked on the retry`);
       return r;
     }
   }

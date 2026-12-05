@@ -6,6 +6,9 @@ import { PAGE_OPEN_BOT } from "../base/page.ts";
 /** What still works while a Bot's computer is asleep: Bot turns run in the cloud either way. */
 export const WORKS_WHILE_ASLEEP = [
   "task",
+  "job",
+  "read",
+  "download (tried, then retried once)",
   "routines add",
   "routines remove",
   "routines enable",

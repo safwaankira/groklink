@@ -149,7 +149,7 @@ test("failureLine: every failed call logs its first line; internal ones too, wit
   const where = { home: "/Users/u", stateHome: "/Users/u/.groklink" };
   assert.equal(
     failureLine("read", new BotAsleepError("Alpha"), where),
-    "read failed (bot_asleep): Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s.",
+    "read failed (bot_asleep): Alpha's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
   );
   assert.equal(
     failureLine(
@@ -260,7 +260,8 @@ test("download: a later file hits an asleep Bot → the saved files come back wi
   assert.equal(readFileSync(r.files[0].savedTo, "utf8"), "data /home/a.csv");
   assert.deepEqual(r.error, {
     code: "bot_asleep",
-    message: "Alpha's computer is asleep. Bring the Grok Bot window to the front, then try again in ~10 s.",
+    message:
+      "Alpha's computer is asleep; this step needs it. Retry once after ~10 s. Only if that fails, ask the user to bring the Grok Bot window to the front.",
     retryAfterSec: 10,
     failedKey: "m2",
   });
