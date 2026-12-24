@@ -1,0 +1,22 @@
+name: How I use Grok Link
+description: One line on what you ran it for is enough.
+title: "Usage: "
+body:
+  - type: markdown
+    attributes:
+      value: "Thanks for trying Grok Link. Please don't paste tokens, cookies, private chat content, job files, `events.jsonl`, `daemon.log` or briefs. Output of `groklink doctor` is fine."
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you use Grok Link for?
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup (optional)
+      description: OS, your MCP client, Grok Bot app version
+  - type: textarea
+    id: missing
+    attributes:
+      label: What broke, or what's missing? (optional)

@@ -259,6 +259,10 @@ If the self-test fails, `groklink_task` refuses to send and names the failed che
 
 **What can't it do?** It can't run remotely or hosted: it needs the Grok Bot app on the same Mac, and other machines reach it only through an MCP client on that Mac. It can't post video. It also doesn't create or delete Bots, and it can't wake a Bot's computer while the Mac is locked or asleep.
 
+## Feedback
+
+Ran Grok Link? One line on what you used it for helps decide what gets built next: [open a "How I use Grok Link" issue](https://github.com/safwaankira/groklink/issues/new?template=usage.yml). Bugs and missing features go in a [normal issue](https://github.com/safwaankira/groklink/issues/new).
+
 ## Uninstall
 
 ```bash
