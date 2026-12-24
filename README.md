@@ -263,6 +263,8 @@ If the self-test fails, `groklink_task` refuses to send and names the failed che
 
 Ran Grok Link? One line on what you used it for helps decide what gets built next: [open a "How I use Grok Link" issue](https://github.com/safwaankira/groklink/issues/new?template=usage.yml). Bugs and missing features go in a [normal issue](https://github.com/safwaankira/groklink/issues/new).
 
+From the terminal: `groklink feedback` opens that form in your browser with your OS and version filled in. Nothing is sent unless you submit it.
+
 ## Uninstall
 
 ```bash

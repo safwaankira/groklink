@@ -2,6 +2,7 @@
 // groklink CLI: `groklink mcp` runs the stdio MCP server; the other commands call the daemon once and print JSON.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { release } from "node:os";
 import { resolve } from "node:path";
 import { statePaths } from "../daemon/state.ts";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../shared/policy.ts";
 import type { Method } from "../shared/protocol.ts";
 import { VERSION } from "../shared/version.ts";
+import { feedbackUrl, hint, hintOnce, openUrl } from "./feedback.ts";
 import { defaultEnv, install, installSkill, LABEL, uninstall } from "./install.ts";
 import { serveMcp } from "./mcp.ts";
 import { setup } from "./setup.ts";
@@ -45,7 +47,9 @@ Usage:
   groklink policy usage                          Show the usage limits (percent of weekly Grok usage)
   groklink policy usage warn <0-100>             Warn in health and doctor from this percent (default 80)
   groklink policy usage pause <1-100>            Refuse new tasks from this percent (default 100: only when used up);
-                                                 both restart the daemon`;
+                                                 both restart the daemon
+  groklink feedback [--print]                    Open a pre-filled "How I use Grok Link" GitHub issue form; nothing is
+                                                 sent unless you submit it (--print: only print the URL)`;
 
 class UsageError extends Error {}
 
@@ -244,6 +248,7 @@ async function doctor(args: string[]): Promise<number> {
   else {
     for (const w of (health as DeepHealth | null)?.warnings ?? []) say(`  ${w}`);
     say(failed ? `FAIL: ${failed.name}` : "PASS");
+    if (!failed) hint();
   }
   return failed ? 1 : 0;
 }
@@ -307,6 +312,30 @@ function setXMode(file: string, mode: string): number {
   return restartDaemon("mode");
 }
 
+// ---- feedback ----
+
+/** `groklink feedback [--print]`. Exit 0 even if no browser opens: the printed URL is the fallback. */
+function feedback(args: string[]): number {
+  if (args.some((a) => a !== "--print")) {
+    console.error(`feedback takes only --print.\n\n${USAGE}`);
+    return 2;
+  }
+  const url = feedbackUrl(process.platform, release(), VERSION);
+  if (args.length) console.log(url);
+  else {
+    console.log("Opening a pre-filled GitHub issue form in your browser; nothing is sent unless you submit the form.");
+    console.log(url);
+    openUrl(process.platform, url);
+  }
+  return 0;
+}
+
+/** Exit after a command with human-readable output; the first success at a terminal also gets the feedback hint. */
+function done(code: number): never {
+  if (code === 0 && !args.includes("--dry-run")) hintOnce(statePaths().home);
+  process.exit(code);
+}
+
 const [cmd = "", ...args] = process.argv.slice(2);
 if (cmd === "mcp") {
   serveMcp();
@@ -314,22 +343,24 @@ if (cmd === "mcp") {
   console.log(VERSION);
 } else if (cmd === "--help" || cmd === "-h" || cmd === "help") {
   console.log(USAGE);
+} else if (cmd === "feedback") {
+  process.exitCode = feedback(args);
 } else if (cmd === "policy") {
   try {
     const file = statePaths().policy;
     if (args.length === 0) {
       showPolicy(file);
-      process.exit(0);
+      done(0);
     }
     if (args[0] === "usage" && args.length === 1) {
       console.log(`Policy: ${file}`);
       showUsage(loadPolicy(file));
-      process.exit(0);
+      done(0);
     }
-    if (args[0] === "usage" && args.length === 3) process.exit(setUsage(file, args[1], args[2]));
+    if (args[0] === "usage" && args.length === 3) done(setUsage(file, args[1], args[2]));
     if (args.length !== 2 || args[0] !== "x_write")
       throw new UsageError("policy takes no arguments, or: x_write <block|approve|allow>, usage, usage warn <0-100>, usage pause <1-100>.");
-    process.exit(setXMode(file, args[1]));
+    done(setXMode(file, args[1]));
   } catch (e) {
     if (e instanceof UsageError) {
       console.error(`${e.message}\n\n${USAGE}`);
@@ -345,7 +376,7 @@ if (cmd === "mcp") {
     process.exit(2);
   }
   try {
-    process.exit(
+    done(
       await setup(
         {
           ...defaultEnv(),
@@ -376,7 +407,7 @@ if (cmd === "mcp") {
     console.error(`Unknown option ${bad} (with --skill, only --force and --dry-run).\n\n${USAGE}`);
     process.exit(2);
   }
-  process.exit(installSkill(defaultEnv(), { force: args.includes("--force"), dryRun: args.includes("--dry-run") }));
+  done(installSkill(defaultEnv(), { force: args.includes("--force"), dryRun: args.includes("--dry-run") }));
 } else if (cmd === "install" || cmd === "uninstall") {
   const allowed = cmd === "install" ? ["--dry-run", "--replace-grokbot-bridge"] : ["--dry-run"];
   const bad = args.find((a) => !allowed.includes(a));
@@ -386,7 +417,7 @@ if (cmd === "mcp") {
   }
   const opts = { dryRun: args.includes("--dry-run"), replaceGrokbotBridge: args.includes("--replace-grokbot-bridge") };
   try {
-    process.exit(await (cmd === "install" ? install : uninstall)(defaultEnv(), opts));
+    done(await (cmd === "install" ? install : uninstall)(defaultEnv(), opts));
   } catch (e) {
     console.error(`groklink ${cmd}: ${(e as Error).message}`);
     process.exit(1);

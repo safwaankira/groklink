@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.10
+
+- **`groklink feedback`.** Opens a pre-filled "How I use Grok Link" GitHub issue form in your browser, with your OS platform, OS release and Grok Link version filled in. Nothing is sent unless you submit the form; `--print` only prints the URL.
+- **A one-line hint.** A successful `groklink doctor`, and once ever the first successful `setup`, `install`, `uninstall` or `policy` command, point to it on stderr, only at a terminal. MCP, the daemon and JSON output never print it.
+
 ## 0.1.9
 
 - **Agents stop asking you to bring Grok Bot to the front while the job is still running.** Tasks, jobs, reads, downloads and routines all keep working while a Bot's computer is asleep, and the texts agents read now say so. Agents ask you to bring the window forward only after a `bot_asleep` failure has survived Grok Link's retry and one more of their own.
