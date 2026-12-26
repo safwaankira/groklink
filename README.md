@@ -1,5 +1,10 @@
 # Grok Link
 
+> [!WARNING]
+> **Grok Link is no longer maintained (December 2026).** 0.1.10 is the last version, and it can stop working whenever the Grok Bot app changes. To remove it: quit Claude Desktop, run `groklink uninstall`, then `npm uninstall -g groklink`. The code stays here under the MIT licence, so you're welcome to fork it.
+>
+> Known issue: `groklink_health` returns `ok: true` when the daemon is running, even if Grok Bot isn't connected. Check `connected` instead.
+
 **Grok Link gives Claude, Cursor, Codex or any MCP client 11 tools to hand work to your Grok Bots and collect the results, through a secure, always-on bridge on your Mac.**
 
 ```bash

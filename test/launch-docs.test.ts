@@ -17,9 +17,12 @@ const APPROVAL_CODES = ["approval_denied", "approval_timeout", "approval_error",
 const intro = (text: string) => text.slice(0, text.indexOf("\n## "));
 const CRYPTO = /wallet|crypto|transaction|seed phrase|private key|mnemonic|claim|\btx\b|token sale|on-?chain/i;
 
-test("README top: one line saying what it is with the number of MCP tools, then the two-line quick start", () => {
-  const lines = readme.split("\n").filter((l) => l.trim());
-  assert.equal(lines[0], "# Grok Link");
+test("README top: the unmaintained notice, one line saying what it is with the number of MCP tools, then the two-line quick start", () => {
+  const top = readme.split("\n").filter((l) => l.trim());
+  assert.equal(top[0], "# Grok Link");
+  assert.equal(top[1], "> [!WARNING]");
+  assert.match(top[2], /no longer maintained/);
+  const lines = top.filter((l, i) => i === 0 || !l.startsWith(">"));
   assert.match(lines[1], new RegExp(`^\\*\\*Grok Link gives .* ${TOOLS.length} tools .*\\*\\*$`));
   assert.deepEqual(lines.slice(2, 6), ["```bash", "npm i -g groklink", "groklink setup", "```"]);
 });
@@ -91,7 +94,7 @@ test("README's token numbers match a groklink_job result from the unit fixture (
 });
 
 test("llms.txt: what it is, install, every tool with one line, every error code with what to do, and a link to the skill", () => {
-  assert.match(llms, /^# Grok Link\n\n> Grok Link is an unofficial, open-source bridge/);
+  assert.match(llms, /^# Grok Link\n\n> No longer maintained .*\n\n> Grok Link is an unofficial, open-source bridge/);
   assert.ok(llms.includes(`${TOOLS.length} tools`));
   assert.match(llms, /```bash\nnpm i -g groklink\ngroklink setup\n```/);
   assert.match(llms, /\[Agent skill\]\(skills\/groklink\/SKILL\.md\)/);
